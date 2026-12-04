@@ -98,6 +98,14 @@
   .produto .pn{ font-size:19px; font-weight:900; line-height:1.15; }
   .produto .pp{ font-family:'Lilita One',sans-serif; font-size:24px; color:var(--mint-ink); }
   .produto .pe{ font-size:12px; color:var(--soft); }
+  .produto .pr{ font-size:13px; font-weight:900; color:var(--soft); }
+  .modal .pag{ display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:12px 0 4px; }
+  .modal .pag button{ font-family:'Lilita One',sans-serif; font-weight:400; font-size:22px; padding:16px 10px; border:3px solid var(--line); border-radius:20px; background:var(--card-2,#fff); color:var(--text); cursor:pointer; line-height:1.15; }
+  .modal .pag button small{ display:block; font-family:'Nunito',sans-serif; font-weight:800; font-size:13px; margin-top:4px; color:var(--soft); }
+  .modal .pag button.sel{ background:var(--mint); color:#0F2A22; box-shadow:0 5px 0 var(--line); }
+  .modal .pag button.sel small{ color:#0F2A22; }
+  .modal .pag button:disabled{ opacity:.45; cursor:not-allowed; }
+  .modal .dica-pag{ font-size:13.5px; color:var(--soft); margin:6px 0 0; }
   .produto:disabled .pe{ color:var(--red); font-weight:900; }
   .produto .qtd{ position:absolute; right:10px; top:10px; min-width:38px; height:38px; border-radius:19px; padding:0 8px; background:var(--sun); color:#2A1A5E; border:3px solid var(--line); display:grid; place-items:center; font-family:'Lilita One',sans-serif; font-size:18px; }
 
@@ -286,7 +294,8 @@ const fmt = (v) => 'WL ' + Number(v).toLocaleString('pt-BR', { minimumFractionDi
 const norm = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 const cents = (v) => Math.round(Number(v) * 100);
 const fmtBRL = (v) => 'R$ ' + Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const precoDe = (p) => avulsa ? Math.round(Number(p.preco) * cambio * 100) / 100 : Number(p.preco);   // preço mostrado (R$ na avulsa, WL no resto)
+const brlDe = (p) => p.preco_brl != null ? Number(p.preco_brl) : Math.round(Number(p.preco) * cambio * 100) / 100;   // preço em R$ (manual ou WL × câmbio)
+const precoDe = (p) => avulsa ? brlDe(p) : Number(p.preco);   // preço mostrado (R$ na avulsa, WL no resto)
 const fm = (v) => avulsa ? fmtBRL(v) : fmt(v);
 
 let somenteVendedor = false;
@@ -297,7 +306,7 @@ let avulsa = false, cambio = 1;   // venda avulsa em R$ (cambio = reais por 1 WL
 let turmaId = null, alunoId = null, busca = '';
 const carrinho = new Map();          // produto_id -> quantidade
 const vendas = [];                   // últimas vendas desta sessão
-let vendendo = false, timerOk = null;
+let vendendo = false, timerOk = null, pagamento = 'wl';
 
 // ---------------------------------------------------------------- aviso rápido
 let tToast;
@@ -378,6 +387,9 @@ const alunoAtual = () => alunos.find(a => a.id === alunoId) || null;
 
 // ---------------------------------------------------------------- desenho
 const totalCents = () => [...carrinho].reduce((s, [id, q]) => s + cents(precoDe(produtos.find(p => p.id === id) || { preco: 0 })) * q, 0);
+const itensDoCarrinho = () => [...carrinho.keys()].map(id => produtos.find(p => p.id === id)).filter(Boolean);
+const todosAceitamBRL = () => carrinho.size > 0 && itensDoCarrinho().every(p => p.aceita_brl);
+const totalBRLCents = () => [...carrinho].reduce((s, [id, q]) => s + cents(brlDe(produtos.find(p => p.id === id) || { preco: 0 })) * q, 0);
 const nItens = () => [...carrinho.values()].reduce((x, y) => x + y, 0);
 const restoCents = () => { if (avulsa) return Infinity; const s = saldoDe(alunoAtual()); return s == null ? Infinity : cents(s) - totalCents(); };
 
@@ -441,28 +453,34 @@ function renderFicha(){
   const a = alunoAtual(); if (!a) return;
   const s = saldoDe(a), tc = totalCents();
   const resto = s == null ? null : (cents(s) - tc) / 100;
-  $('ficha').classList.toggle('ruim', resto != null && resto < 0);
+  const passa = resto != null && resto < 0;
+  $('ficha').classList.toggle('ruim', passa);
   $('ficha').innerHTML = `<div><div class="f-turma">${esc(nomeTurma(a.turma_id))}${a.numero ? ' · nº ' + a.numero : ''}</div><div class="f-nome">${esc(a.nome)}</div></div>
-    ${s != null ? `<div class="f-saldo"><small>SALDO DISPONÍVEL</small><b>${fmt(resto)}</b><div class="f-det">${tc ? `${fmt(s)} − ${fmt(tc / 100)}` : 'ainda sem compras'}</div></div>` : ''}`;
+    ${s != null ? (passa
+      ? `<div class="f-saldo"><small>PASSA DO SALDO EM</small><b>${fmt(-resto)}</b><div class="f-det">${todosAceitamBRL() ? 'pague em R$: ' + fmtBRL(totalBRLCents() / 100) : 'tire itens ou use só produtos que aceitam R$'}</div></div>`
+      : `<div class="f-saldo"><small>SALDO DISPONÍVEL</small><b>${fmt(resto)}</b><div class="f-det">${tc ? `${fmt(s)} − ${fmt(tc / 100)}` : 'ainda sem compras'}</div></div>`) : ''}`;
 }
 
 function renderProdutos(){
   const resto = restoCents();
-  $('g-produtos').innerHTML = produtos.map(p => {
+  const lista = avulsa ? produtos.filter(p => p.aceita_brl) : produtos;   // na venda avulsa só os liberados para R$
+  $('g-produtos').innerHTML = lista.map(p => {
     const q = carrinho.get(p.id) || 0;
     const esgotado = p.estoque != null && p.estoque - q <= 0;
     const semSaldo = cents(p.preco) > resto;
     const pl = podeLevar(p);
     const noLimite = pl <= 0;
-    const bloq = esgotado || semSaldo || noLimite;
+    const bloq = esgotado || (semSaldo && !p.aceita_brl) || noLimite;   // produto que aceita R$ pode passar do saldo (paga em R$)
     const estq = p.estoque != null ? p.estoque + ' em estoque' : '';
     const lim = (!avulsa && p.max_por_aluno != null) ? `máx. ${p.max_por_aluno} por aluno` : '';
     const info = esgotado ? (q ? 'Acabou o estoque' : 'Esgotado')
       : noLimite ? ((limites.get(p.id) || 0) >= p.max_por_aluno ? 'Já comprou o máximo' : 'Limite por aluno atingido')
-      : semSaldo ? 'Saldo insuficiente'
+      : semSaldo ? (p.aceita_brl ? 'Passa do saldo · só em R$' : 'Saldo insuficiente')
       : ([estq, lim].filter(Boolean).join(' · ') || '&nbsp;');
-    return `<button class="big produto" data-produto="${p.id}" ${bloq ? 'disabled' : ''}>${q ? `<span class="qtd">×${q}</span>` : ''}<span class="pn">${esc(p.nome)}</span><span class="pp">${fm(precoDe(p))}</span><span class="pe">${info}</span></button>`;
-  }).join('') || '<div class="dica">Nenhum produto ativo. Cadastre produtos na aba Loja do painel.</div>';
+    return `<button class="big produto" data-produto="${p.id}" ${bloq ? 'disabled' : ''}>${q ? `<span class="qtd">×${q}</span>` : ''}<span class="pn">${esc(p.nome)}</span><span class="pp">${fm(precoDe(p))}</span>${!avulsa && p.aceita_brl ? `<span class="pr">ou ${fmtBRL(brlDe(p))}</span>` : ''}<span class="pe">${info}</span></button>`;
+  }).join('') || (avulsa
+    ? '<div class="dica">Nenhum produto liberado para venda em R$. No painel: Loja → editar o produto → marque "Pode ser vendido em R$".</div>'
+    : '<div class="dica">Nenhum produto ativo. Cadastre produtos na aba Loja do painel.</div>');
 }
 
 function renderCarrinho(){
@@ -480,10 +498,15 @@ function renderCarrinho(){
   $('bf-info').textContent = n ? `${n} item(ns)` : 'Nenhum item';
   const dep = $('depois');
   if (n && resto !== Infinity) {
-    if (resto < 0) { dep.className = 'depois ruim'; dep.textContent = `⚠️ Saldo insuficiente (faltam ${fmt(-resto / 100)})`; }
-    else { dep.className = 'depois ok'; dep.textContent = `Saldo depois da compra: ${fmt(resto / 100)}`; }
+    if (resto < 0) {
+      if (todosAceitamBRL()) { dep.className = 'depois ok'; dep.textContent = `Passa do saldo em ${fmt(-resto / 100)}. Pague em R$: ${fmtBRL(totalBRLCents() / 100)}`; }
+      else { dep.className = 'depois ruim'; dep.textContent = `⚠️ Saldo insuficiente (faltam ${fmt(-resto / 100)}). Para pagar em R$ todos os itens precisam aceitar R$.`; }
+    } else {
+      dep.className = 'depois ok';
+      dep.textContent = `Saldo depois da compra: ${fmt(resto / 100)}` + (todosAceitamBRL() ? ` · ou pagar em R$ ${fmtBRL(totalBRLCents() / 100).replace('R$ ', '')}` : '');
+    }
   } else { dep.className = 'depois'; dep.textContent = ''; }
-  const pode = n > 0 && resto >= 0 && !vendendo;
+  const pode = n > 0 && (resto >= 0 || todosAceitamBRL()) && !vendendo;
   $('btn-finalizar').disabled = !pode;
   $('btn-finalizar-2').disabled = !pode;
 }
@@ -496,7 +519,7 @@ function somar(id, d){
   if (novo <= 0) carrinho.delete(id);
   else if (p.estoque != null && novo > p.estoque) { toast(`Só há ${p.estoque} em estoque de "${p.nome}".`, true); return; }
   else if (d > 0 && podeLevar(p) <= 0) { toast(`Limite de ${p.max_por_aluno} por aluno para "${p.nome}".`, true); return; }
-  else if (d > 0 && cents(precoDe(p)) > restoCents()) { toast('Saldo insuficiente para esse item.', true); return; }
+  else if (d > 0 && !p.aceita_brl && cents(precoDe(p)) > restoCents()) { toast('Saldo insuficiente para esse item.', true); return; }
   else carrinho.set(id, novo);
   atualizarVenda();
 }
@@ -537,18 +560,37 @@ function fecharJanela(){ $('janela').classList.add('hidden'); $('janela').innerH
 
 function abrirConfirmacao(){
   const a = avulsa ? { nome: 'Venda avulsa' } : alunoAtual(); if (!a || !carrinho.size || vendendo) return;
-  const total = totalCents() / 100;
   const resumo = [...carrinho].map(([id, q]) => `${q}× ${esc(produtos.find(p => p.id === id)?.nome || '')}`).join(', ');
+  const totalWL = totalCents() / 100;
+  const totalBRL = (avulsa ? totalCents() : totalBRLCents()) / 100;
+  const podeBRL = avulsa || todosAceitamBRL();
+  const podeWL = !avulsa && restoCents() >= 0;
+  const algumAceita = !avulsa && itensDoCarrinho().some(p => p.aceita_brl);
+  pagamento = avulsa ? 'brl' : (podeWL ? 'wl' : 'brl');
+
   $('janela').className = '';
   $('janela').innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">
     <h3>Confirmar venda</h3>
     <p>${avulsa ? '💵 Venda avulsa · receber em reais' : esc(a.nome) + ' · ' + esc(nomeTurma(a.turma_id))}</p>
-    <div class="grande">${fm(total)}</div>
+    ${!avulsa && podeBRL ? `<div class="pag">
+      <button type="button" data-pag="wl" ${podeWL ? '' : 'disabled'}>💰 Pagar com WL<small>${podeWL ? 'Saldo depois: ' + fmt(restoCents() / 100) : 'saldo não cobre'}</small></button>
+      <button type="button" data-pag="brl">💵 Pagar em R$<small>${fmtBRL(totalBRL)} · sem mexer no saldo</small></button>
+    </div>` : ''}
+    <div class="grande" id="conf-total"></div>
     <p style="color:var(--soft); font-size:15px;">${resumo}</p>
-    ${!avulsa && saldoDe(a) != null ? `<p>Saldo depois: <b>${fmt(restoCents() / 100)}</b></p>` : ''}
+    <p class="dica-pag" id="conf-dica"></p>
+    ${!avulsa && !podeBRL && algumAceita ? '<p class="dica-pag">💡 Para pagar em R$ todos os itens do carrinho precisam aceitar R$.</p>' : ''}
     <p class="erro" id="erro-venda"></p>
     <div class="acoes"><button class="confirmar" id="btn-confirmar">✅ Confirmar</button><button class="btn voltar" id="btn-voltar">↩️ Voltar</button></div>
   </div></div>`;
+  const pintar = () => {
+    $('conf-total').textContent = pagamento === 'brl' ? fmtBRL(totalBRL) : fmt(totalWL);
+    $('conf-dica').textContent = avulsa ? '' : pagamento === 'brl' ? 'Receber em dinheiro/PIX. O saldo em WL do aluno não muda.' : '';
+    document.querySelectorAll('#janela [data-pag]').forEach(b => b.classList.toggle('sel', b.dataset.pag === pagamento));
+    $('btn-confirmar').textContent = pagamento === 'brl' ? '✅ Confirmar — receber em R$' : '✅ Confirmar';
+  };
+  document.querySelectorAll('#janela [data-pag]').forEach(b => b.addEventListener('click', () => { if (!b.disabled) { pagamento = b.dataset.pag; pintar(); } }));
+  pintar();
   $('btn-confirmar').focus();
   $('btn-voltar').addEventListener('click', fecharJanela);
   $('btn-confirmar').addEventListener('click', vender);
@@ -560,32 +602,33 @@ async function vender(){
   vendendo = true;
   const btn = $('btn-confirmar'); btn.disabled = true; btn.textContent = 'Vendendo…';
   const itens = [...carrinho].map(([produto_id, quantidade]) => ({ produto_id, quantidade }));
-  const total = totalCents() / 100;
-  const ehAvulsa = avulsa;
-  const { data, error } = ehAvulsa
-    ? await supabase.rpc('fn_vender_avulso', { p_itens: itens })
+  const brl = avulsa || pagamento === 'brl';
+  const total = (brl ? (avulsa ? totalCents() : totalBRLCents()) : totalCents()) / 100;
+  const { data, error } = brl
+    ? await supabase.rpc('fn_vender_avulso', { p_itens: itens, p_aluno_id: avulsa ? null : a.id })
     : await supabase.rpc('fn_professor_vender', { p_aluno_id: a.id, p_itens: itens });
   vendendo = false;
   if (error) {
-    btn.disabled = false; btn.textContent = '✅ Confirmar';
+    btn.disabled = false; btn.textContent = brl ? '✅ Confirmar — receber em R$' : '✅ Confirmar';
     $('erro-venda').textContent = '⚠️ ' + error.message.replace(/^.*?: /, '');
     return;
   }
-  const novoSaldo = ehAvulsa ? null : data?.novo_saldo;
+  const novoSaldo = brl ? null : data?.novo_saldo;
   if (novoSaldo != null) a.saldo = novoSaldo;
-  const totalFinal = ehAvulsa && data?.total_brl != null ? Number(data.total_brl) : total;
-  vendas.unshift({ nome: a.nome, total: totalFinal, brl: ehAvulsa, hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) });
-  mostrarSucesso(a, totalFinal, novoSaldo, ehAvulsa);
+  const totalFinal = brl && data?.total_brl != null ? Number(data.total_brl) : total;
+  vendas.unshift({ nome: a.nome, total: totalFinal, brl, hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) });
+  mostrarSucesso(a, totalFinal, novoSaldo, brl, !avulsa);
   await carregarProdutos();
   novaVenda();          // volta para a tela inicial (turmas)
 }
 
-function mostrarSucesso(a, total, novoSaldo, brl = false){
+function mostrarSucesso(a, total, novoSaldo, brl = false, comAluno = false){
   $('janela').className = '';
   $('janela').innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">
     <div class="ok-icone">✅</div>
     <h3>Venda concluída!</h3>
-    <p>${brl ? 'Receber em dinheiro/PIX: <b>' + fmtBRL(total) + '</b>' : esc(a.nome) + ' pagou <b>' + fmt(total) + '</b>'}</p>
+    <p>${brl ? (comAluno ? esc(a.nome) + ' · ' : '') + 'receber em dinheiro/PIX: <b>' + fmtBRL(total) + '</b>' : esc(a.nome) + ' pagou <b>' + fmt(total) + '</b>'}</p>
+    ${brl && comAluno ? '<p style="color:var(--soft);">O saldo em WL não foi alterado.</p>' : ''}
     ${novoSaldo != null ? `<p style="color:var(--soft);">Novo saldo: ${fmt(novoSaldo)}</p>` : ''}
     <div class="acoes"><button class="confirmar" id="btn-proxima">➡️ Próxima venda</button></div>
   </div></div>`;

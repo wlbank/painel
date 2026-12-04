@@ -635,24 +635,11 @@
       <div class="cartao">
         <h3>Produtos</h3>
         <table class="ledger" style="margin-bottom:20px;">
-          <thead><tr><th>Nome</th><th>Preço</th><th>Estoque</th><th>Máx. por aluno</th><th style="text-align:right;">Ações</th></tr></thead>
+          <thead><tr><th>Nome</th><th>Preço (WL)</th><th>Preço (R$)</th><th>Estoque</th><th>Máx. por aluno</th><th style="text-align:right;">Ações</th></tr></thead>
           <tbody id="corpo-produtos"></tbody>
         </table>
 
-        <h3 style="font-size:14px;">✨ Novo produto</h3>
-        <div class="grid-2">
-          <div class="field"><label>Nome</label><input type="text" id="novo-produto-nome" placeholder="Ex: Caneta colorida"></div>
-          <div class="field"><label>Preço (WL)</label><input type="number" step="0.01" min="0.01" id="novo-produto-preco" class="mono"></div>
-        </div>
-        <div class="grid-2">
-          <div class="field"><label>Estoque (deixe em branco para ilimitado)</label><input type="number" min="0" id="novo-produto-estoque"></div>
-          <div class="field"><label>Descrição (opcional)</label><input type="text" id="novo-produto-descricao"></div>
-        </div>
-        <div class="grid-2">
-          <div class="field"><label>Máximo por aluno (deixe em branco para sem limite)</label><input type="number" min="1" id="novo-produto-max"></div>
-          <div></div>
-        </div>
-        <button id="btn-criar-produto" class="btn-ghost btn-small">+ Criar produto</button>
+        <button id="btn-novo-produto" class="btn-gold btn-small">✨ Novo produto</button>
       </div>
 
       <div class="cartao">
@@ -2942,6 +2929,7 @@ $('btn-salvar-loja-ativa').addEventListener('click', async () => {
 });
 
 async function carregarProdutosCache(){
+  if (cambioProdutos == null) { const rc = await supabase.rpc('fn_caixa_cambio'); cambioProdutos = rc.error || rc.data == null ? 1 : Number(rc.data); }
   const { data, error } = await supabase.from('produtos').select('*').order('nome');
   if (error) { toast('Erro ao carregar produtos: ' + error.message, true); return; }
   produtosCache = data || [];
@@ -2952,6 +2940,7 @@ function renderTabelaProdutos(){
     <tr>
       <td>${p.nome}${p.ativo ? '' : ' <span style="color:var(--ink-soft); font-size:11px;">(inativo)</span>'}</td>
       <td class="mono">${fmt(p.preco)}</td>
+      <td class="mono">${p.aceita_brl ? fmtBRLp(precoBRLEfetivo(p)) + (p.preco_brl != null ? ' <span style="font-size:10.5px; color:var(--ink-soft);">(manual)</span>' : '') : '<span style="color:var(--ink-soft);">só WL</span>'}</td>
       <td class="mono">${p.estoque === null ? '∞' : p.estoque}</td>
       <td class="mono">${p.max_por_aluno == null ? '<span style="color:var(--ink-soft);">sem limite</span>' : p.max_por_aluno}</td>
       <td>
@@ -2970,35 +2959,135 @@ function renderTabelaProdutos(){
   });
 }
 
+// ---- Telinha de produto (novo e editar)
+let cambioProdutos = null;
+const precoBRLEfetivo = (p) => p.preco_brl != null ? Number(p.preco_brl) : Math.round(Number(p.preco) * Number(cambioProdutos || 1) * 100) / 100;
+
 async function editarProduto(id){
   const produto = produtosCache.find(p => p.id === id);
-  if (!produto) return;
-  const novoNome = prompt('Nome do produto:', produto.nome);
-  if (novoNome === null) return;
-  const novoPrecoTexto = prompt('Preço (WL):', produto.preco);
-  if (novoPrecoTexto === null) return;
-  const novoPreco = parseFloat(novoPrecoTexto);
-  if (isNaN(novoPreco) || novoPreco <= 0) { toast('Preço inválido.', true); return; }
-  const novoEstoqueTexto = prompt('Estoque (deixe em branco para ilimitado):', produto.estoque ?? '');
-  if (novoEstoqueTexto === null) return;
-  const novoMaxTexto = prompt('Máximo por aluno (deixe em branco para sem limite):', produto.max_por_aluno ?? '');
-  if (novoMaxTexto === null) return;
-  const novoMax = novoMaxTexto.trim() === '' ? null : parseInt(novoMaxTexto, 10);
-  if (novoMax !== null && (isNaN(novoMax) || novoMax < 1)) { toast('Máximo por aluno inválido.', true); return; }
-  const ativo = confirm('Clique OK para manter o produto ATIVO, ou Cancelar para desativá-lo (deixa de aparecer na loja).');
+  if (produto) abrirModalProduto(produto);
+}
 
-  const { error } = await supabase.from('produtos').update({
-    nome: novoNome.trim() || produto.nome,
-    preco: novoPreco,
-    estoque: novoEstoqueTexto.trim() === '' ? null : parseInt(novoEstoqueTexto, 10),
-    max_por_aluno: novoMax,
-    ativo
-  }).eq('id', id);
-  if (error) { toast('Erro: ' + error.message, true); return; }
-  await carregarProdutosCache();
-  renderTabelaProdutos();
-  popularSelectProdutoCaixa();
-  toast('✅ Produto atualizado.');
+async function abrirModalProduto(p){
+  const editando = !!p;
+  let cambioOk = true;
+  const rc = await supabase.rpc('fn_caixa_cambio');
+  if (rc.error || rc.data == null) { cambioOk = false; cambioProdutos = 1; } else cambioProdutos = Number(rc.data);
+
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay';
+  overlay.innerHTML = `
+    <div class="modal" style="max-width:580px; max-height:92vh; overflow-y:auto;">
+      <header>
+        <h3>${editando ? '✏️ Editar produto' : '✨ Novo produto'}</h3>
+        <button class="fechar-x" id="prod-fechar">✕</button>
+      </header>
+      <div class="field"><label>Nome</label><input type="text" id="prod-nome" placeholder="Ex: Caneta colorida"></div>
+      <div class="field"><label>Descrição (opcional)</label><input type="text" id="prod-desc"></div>
+      <div class="grid-2">
+        <div class="field"><label>Preço em WL</label><input type="number" step="0.01" min="0.01" id="prod-preco" class="mono"></div>
+        <div class="field"><label>Estoque (em branco = ilimitado)</label><input type="number" min="0" id="prod-estoque"></div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label>Máximo por aluno (em branco = sem limite)</label><input type="number" min="1" id="prod-max"></div>
+        <div class="field"><label>&nbsp;</label>
+          <label style="display:flex; align-items:center; gap:8px; font-size:13.5px; cursor:pointer; margin-top:8px;">
+            <input type="checkbox" id="prod-ativo" style="width:auto;"> Produto ativo (aparece na loja e no caixa)
+          </label>
+        </div>
+      </div>
+
+      <div style="border:2px dashed var(--border-soft, rgba(128,128,128,.45)); border-radius:16px; padding:12px 14px; margin:6px 0 14px;">
+        <label style="display:flex; align-items:center; gap:8px; font-size:14.5px; font-weight:800; cursor:pointer;">
+          <input type="checkbox" id="prod-aceita-brl" style="width:auto;"> 💵 Pode ser vendido em R$
+        </label>
+        <div style="font-size:12px; color:var(--ink-soft); margin:4px 0 0 26px;">
+          Libera o produto na <b>venda avulsa</b> do caixa e oferece o pagamento em R$ no fechamento da compra do aluno.
+        </div>
+        <div id="prod-brl-campos" class="hidden" style="margin-top:12px;">
+          <div class="grid-2">
+            <div class="field" style="margin:0;"><label>Preço em R$</label><input type="number" step="0.01" min="0.01" id="prod-preco-brl" class="mono" placeholder="usar o calculado"></div>
+            <div class="field" style="margin:0;"><label>Calculado pelo câmbio</label>
+              <div style="display:flex; align-items:center; gap:8px;"><span class="mono" id="prod-brl-calc" style="font-weight:700;">—</span>
+              <button type="button" class="btn-ghost btn-small" id="prod-brl-usar">Usar o calculado</button></div>
+            </div>
+          </div>
+          <div id="prod-brl-dica" style="font-size:12.5px; margin-top:8px; color:var(--ink-soft);"></div>
+        </div>
+      </div>
+
+      <button class="btn-gold" id="prod-salvar" style="width:100%;">${editando ? 'Salvar alterações' : 'Criar produto'}</button>
+      <div class="erro-modal" id="prod-erro"></div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const fechar = () => overlay.remove();
+  $('prod-fechar').addEventListener('click', fechar);
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) overlay._fora = true; });
+  overlay.addEventListener('mouseup', (e) => { if (e.target === overlay && overlay._fora) fechar(); overlay._fora = false; });
+
+  $('prod-nome').value = p?.nome ?? '';
+  $('prod-desc').value = p?.descricao ?? '';
+  $('prod-preco').value = p?.preco ?? '';
+  $('prod-estoque').value = p?.estoque ?? '';
+  $('prod-max').value = p?.max_por_aluno ?? '';
+  $('prod-ativo').checked = p ? !!p.ativo : true;
+  $('prod-aceita-brl').checked = !!p?.aceita_brl;
+  $('prod-preco-brl').value = p?.preco_brl ?? '';
+
+  const calculado = () => {
+    const w = parseFloat($('prod-preco').value);
+    return w > 0 ? Math.round(w * cambioProdutos * 100) / 100 : null;
+  };
+  const atualizarBRL = () => {
+    $('prod-brl-campos').classList.toggle('hidden', !$('prod-aceita-brl').checked);
+    const calc = calculado();
+    $('prod-brl-calc').textContent = calc == null ? '—' : fmtBRLp(calc);
+    const manual = parseFloat($('prod-preco-brl').value);
+    let dica;
+    if (!cambioOk) dica = '⚠️ Não consegui ler o câmbio (rodou o fix_venda_avulsa.sql?). Preencha o preço em R$ à mão.';
+    else if (manual > 0) dica = calc != null && Math.abs(manual - calc) > 0.004
+      ? `Será cobrado o valor manual <b>${fmtBRLp(manual)}</b> (o calculado seria ${fmtBRLp(calc)}).`
+      : `Será cobrado <b>${fmtBRLp(manual)}</b>, igual ao calculado.`;
+    else dica = calc != null ? `Em branco: será cobrado <b>${fmtBRLp(calc)}</b> (WL × câmbio de 1 WL = ${fmtBRLp(cambioProdutos)}).` : 'Informe o preço em WL para ver o valor calculado.';
+    $('prod-brl-dica').innerHTML = dica;
+  };
+  ['prod-preco', 'prod-preco-brl', 'prod-aceita-brl'].forEach(id => $(id).addEventListener('input', atualizarBRL));
+  $('prod-aceita-brl').addEventListener('change', atualizarBRL);
+  $('prod-brl-usar').addEventListener('click', () => { $('prod-preco-brl').value = ''; atualizarBRL(); });
+  atualizarBRL();
+  $('prod-nome').focus();
+
+  $('prod-salvar').addEventListener('click', async () => {
+    const erro = (m) => { $('prod-erro').textContent = '⚠️ ' + m; };
+    const nome = $('prod-nome').value.trim();
+    const preco = parseFloat($('prod-preco').value);
+    const estTxt = $('prod-estoque').value.trim();
+    const maxTxt = $('prod-max').value.trim();
+    const brlTxt = $('prod-preco-brl').value.trim();
+    const estoque = estTxt === '' ? null : parseInt(estTxt, 10);
+    const maxAluno = maxTxt === '' ? null : parseInt(maxTxt, 10);
+    const precoBRL = brlTxt === '' ? null : parseFloat(brlTxt);
+    if (!nome) return erro('Informe o nome do produto.');
+    if (!preco || preco <= 0) return erro('Informe um preço em WL válido.');
+    if (estoque !== null && (isNaN(estoque) || estoque < 0)) return erro('Estoque inválido.');
+    if (maxAluno !== null && (isNaN(maxAluno) || maxAluno < 1)) return erro('Máximo por aluno inválido.');
+    if (precoBRL !== null && (isNaN(precoBRL) || precoBRL <= 0)) return erro('Preço em R$ inválido.');
+    const dados = {
+      nome, descricao: $('prod-desc').value.trim() || null, preco, estoque, max_por_aluno: maxAluno,
+      ativo: $('prod-ativo').checked, aceita_brl: $('prod-aceita-brl').checked, preco_brl: precoBRL
+    };
+    $('prod-salvar').disabled = true;
+    const { error } = editando
+      ? await supabase.from('produtos').update(dados).eq('id', p.id)
+      : await supabase.from('produtos').insert(dados);
+    $('prod-salvar').disabled = false;
+    if (error) return erro(error.message + (/aceita_brl|preco_brl/.test(error.message) ? ' (rodou o fix_venda_avulsa.sql no Supabase?)' : ''));
+    fechar();
+    await carregarProdutosCache();
+    renderTabelaProdutos();
+    popularSelectProdutoCaixa();
+    toast(editando ? '✅ Produto atualizado.' : '✅ Produto criado.');
+  });
 }
 
 async function excluirProduto(id){
@@ -3012,35 +3101,7 @@ async function excluirProduto(id){
   toast('Produto excluído.');
 }
 
-$('btn-criar-produto').addEventListener('click', async () => {
-  const nome = $('novo-produto-nome').value.trim();
-  const preco = parseFloat($('novo-produto-preco').value);
-  const estoqueTexto = $('novo-produto-estoque').value.trim();
-  const descricao = $('novo-produto-descricao').value.trim() || null;
-  const maxTexto = $('novo-produto-max').value.trim();
-  const maxAluno = maxTexto === '' ? null : parseInt(maxTexto, 10);
-  if (maxAluno !== null && (isNaN(maxAluno) || maxAluno < 1)) { toast('Máximo por aluno inválido.', true); return; }
-
-  if (!nome) { toast('Informe o nome do produto.', true); return; }
-  if (!preco || preco <= 0) { toast('Informe um preço válido.', true); return; }
-
-  const { error } = await supabase.from('produtos').insert({
-    nome, preco, descricao,
-    estoque: estoqueTexto === '' ? null : parseInt(estoqueTexto, 10),
-    max_por_aluno: maxAluno
-  });
-  if (error) { toast('Erro: ' + error.message, true); return; }
-
-  $('novo-produto-nome').value = '';
-  $('novo-produto-preco').value = '';
-  $('novo-produto-estoque').value = '';
-  $('novo-produto-max').value = '';
-  $('novo-produto-descricao').value = '';
-  await carregarProdutosCache();
-  renderTabelaProdutos();
-  popularSelectProdutoCaixa();
-  toast('✅ Produto criado.');
-});
+$('btn-novo-produto').addEventListener('click', () => abrirModalProduto(null));
 
 async function carregarPedidosLoja(){
   const cont = $('lista-pedidos-loja');
@@ -3426,11 +3487,11 @@ async function carregarRelCaixa(){
   const somaWLav = av.reduce((t, l) => t + Number(l.total_wl || 0), 0);
   const somaWL = al.reduce((t, l) => t + Number(l.total_wl || 0), 0);
   const cartoes = [
-    { t: 'Vendas avulsas (R$)', v: fmtBRLp(somaBRL), c: 'green', i: '💵' },
-    { t: 'Nº de vendas avulsas', v: av.length, c: 'mint', i: '🧾' },
+    { t: 'Vendas em R$', v: fmtBRLp(somaBRL), c: 'green', i: '💵' },
+    { t: 'Nº de vendas em R$', v: av.length, c: 'mint', i: '🧾' },
     { t: 'Vendas a alunos (WL)', v: fmt(somaWL), c: 'violet', i: '🎒' },
     { t: 'Nº de vendas a alunos', v: al.length, c: 'pink', i: '🛒' },
-    { t: 'Avulsas em valor WL', v: fmt(somaWLav), c: 'sun-2', i: '💱' }
+    { t: 'Vendas em R$ (valor em WL)', v: fmt(somaWLav), c: 'sun-2', i: '💱' }
   ];
   $('rc-resumo').innerHTML = cartoes.map(c => `
     <div class="cartao" style="margin-bottom:0; border-top-color:var(--${c.c}); display:flex; align-items:center; gap:12px;">
@@ -3441,7 +3502,7 @@ async function carregarRelCaixa(){
   $('corpo-rel-caixa').innerHTML = linhasRelCaixa.map(l => `
     <tr>
       <td class="mono" style="font-size:12px;">${fmtDataHora(l.criado_em)}</td>
-      <td>${l.tipo === 'avulsa' ? '💵 Avulsa' : '🎒 Aluno'}</td>
+      <td>${l.tipo === 'avulsa' ? (l.quem === 'Venda avulsa' ? '💵 Avulsa (R$)' : '💵 Aluno em R$') : '🎒 Aluno (WL)'}</td>
       <td>${escAc(l.quem)}</td>
       <td style="font-size:12.5px;">${escAc(l.itens)}</td>
       <td class="mono" style="text-align:right; font-weight:700;">${l.tipo === 'avulsa' ? fmtBRLp(l.total_brl) + `<div style="font-size:11px; font-weight:400; color:var(--ink-soft);">${fmt(l.total_wl)} · 1 WL = ${fmtBRLp(l.cambio)}</div>` : fmt(l.total_wl)}</td>
@@ -3453,7 +3514,7 @@ async function carregarRelCaixa(){
 
 $('btn-exportar-rel-caixa').addEventListener('click', () => {
   const csv = [['Data e hora','Tipo','Quem','Itens','Total em R$','Total em WL','Câmbio (R$ por WL)','Operador']]
-    .concat(linhasRelCaixa.map(l => [fmtDataHora(l.criado_em), l.tipo === 'avulsa' ? 'Avulsa (R$)' : 'Aluno (WL)', l.quem, l.itens,
+    .concat(linhasRelCaixa.map(l => [fmtDataHora(l.criado_em), l.tipo === 'avulsa' ? (l.quem === 'Venda avulsa' ? 'Avulsa (R$)' : 'Aluno em R$') : 'Aluno (WL)', l.quem, l.itens,
       l.total_brl != null ? String(l.total_brl).replace('.', ',') : '', String(l.total_wl).replace('.', ','), l.cambio != null ? String(l.cambio).replace('.', ',') : '', l.usuario || '']))
     .map(r => r.map(c => '"' + String(c).replace(/"/g, '""') + '"').join(';')).join('\n');
   const a = document.createElement('a');
