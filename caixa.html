@@ -111,6 +111,10 @@
 
   .busca{ width:100%; font-size:20px; font-weight:800; padding:14px 16px; border:3px solid var(--line); border-radius:18px; background:var(--card); color:var(--paper); margin-bottom:12px; }
   .busca::placeholder{ color:var(--soft); }
+  .barra-prod{ display:flex; gap:10px; align-items:flex-start; margin-bottom:12px; }
+  .barra-prod .busca{ margin-bottom:0; flex:1; min-width:0; }
+  .barra-prod .btn{ white-space:nowrap; padding:14px 16px; font-size:16px; }
+  .barra-prod .btn[aria-pressed="true"]{ background:var(--mint); color:#0F2A22; }
 
   /* ---- carrinho ---- */
   .carrinho{ position:sticky; top:150px; margin-bottom:0; }
@@ -254,7 +258,13 @@
       <div class="cab-venda"><button class="btn btn-grande" id="btn-voltar-venda">← Voltar</button></div>
       <div class="ficha" id="ficha"></div>
       <div class="layout">
-        <div id="g-produtos" class="grade g-produtos"></div>
+        <div>
+          <div class="barra-prod">
+            <input id="busca-prod" class="busca" type="search" placeholder="🔎 Procurar produto…" autocomplete="off">
+            <button type="button" class="btn" id="btn-so-disp" aria-pressed="false">✅ Só disponíveis</button>
+          </div>
+          <div id="g-produtos" class="grade g-produtos"></div>
+        </div>
         <aside class="secao carrinho" id="carrinho">
           <h2>🛒 Venda</h2>
           <div id="itens"></div>
@@ -306,7 +316,7 @@ let turmas = [], alunos = [], produtos = [];
 let etapa = 'turmas';
 const limites = new Map();   // produto_id -> quanto o aluno atual já comprou (só produtos com limite)
 let avulsa = false, cambio = 1;   // venda avulsa em R$ (cambio = reais por 1 WL)
-let turmaId = null, alunoId = null, busca = '';
+let turmaId = null, alunoId = null, busca = '', buscaProd = '', soDisp = false;
 const carrinho = new Map();          // produto_id -> quantidade
 let vendasDia = [];                  // vendas de hoje feitas por este usuário (vem do servidor)
 let vendendo = false, timerOk = null, pagamento = 'wl';
@@ -477,7 +487,21 @@ function renderFicha(){
 
 function renderProdutos(){
   const resto = restoCents();
-  const lista = avulsa ? produtos.filter(p => p.aceita_brl) : produtos;   // na venda avulsa só os liberados para R$
+  const base = avulsa ? produtos.filter(p => p.aceita_brl) : produtos;   // na venda avulsa só os liberados para R$
+  // bloqueado = não dá para adicionar mais agora (esgotado, sem saldo, no limite)
+  const bloqueado = (p) => {
+    const q = carrinho.get(p.id) || 0;
+    const esgotado = p.estoque != null && p.estoque - q <= 0;
+    return esgotado || (cents(p.preco) > resto && !p.aceita_brl) || podeLevar(p) <= 0;
+  };
+  // quem já está no carrinho fica no lugar (não "pula" enquanto toca); o resto: disponíveis primeiro, depois por nome
+  const rank = (p) => (carrinho.get(p.id) || !bloqueado(p)) ? 0 : 1;
+  const qn = norm(buscaProd);
+  const lista = base
+    .filter(p => !qn || norm(p.nome).includes(qn))
+    .filter(p => !soDisp || rank(p) === 0)
+    .sort((a, b) => rank(a) - rank(b) || a.nome.localeCompare(b.nome, 'pt-BR'));
+  $('btn-so-disp').setAttribute('aria-pressed', soDisp ? 'true' : 'false');
   $('g-produtos').innerHTML = lista.map(p => {
     const q = carrinho.get(p.id) || 0;
     const esgotado = p.estoque != null && p.estoque - q <= 0;
@@ -492,7 +516,9 @@ function renderProdutos(){
       : semSaldo ? (p.aceita_brl ? 'Passa do saldo · só em R$' : 'Saldo insuficiente')
       : ([estq, lim].filter(Boolean).join(' · ') || '&nbsp;');
     return `<button class="big produto" data-produto="${p.id}" ${bloq ? 'disabled' : ''}>${q ? `<span class="qtd">×${q}</span>` : ''}<span class="pn">${esc(p.nome)}</span><span class="pp">${fm(precoDe(p))}</span>${!avulsa && p.aceita_brl ? `<span class="pr">ou ${fmtBRL(brlDe(p))}</span>` : ''}<span class="pe">${info}</span></button>`;
-  }).join('') || (avulsa
+  }).join('') || (qn || soDisp
+    ? '<div class="dica">Nenhum produto encontrado' + (qn ? ' para "' + esc(buscaProd) + '"' : '') + (soDisp ? ' entre os disponíveis' : '') + '.</div>'
+    : avulsa
     ? '<div class="dica">Nenhum produto liberado para venda em R$. No painel: Loja → editar o produto → marque "Pode ser vendido em R$".</div>'
     : '<div class="dica">Nenhum produto ativo. Cadastre produtos na aba Loja do painel.</div>');
 }
@@ -547,12 +573,12 @@ $('trilha').addEventListener('click', (e) => {
   if (b.dataset.ir === 'turmas') novaVenda(); else voltarUmPasso();
 });
 $('btn-voltar-venda').addEventListener('click', voltarUmPasso);
-function novaVenda(){ avulsa = false; carrinho.clear(); alunoId = null; turmaId = null; busca = ''; $('busca').value = ''; irPara('turmas'); }
+function novaVenda(){ limparBuscaProd(); avulsa = false; carrinho.clear(); alunoId = null; turmaId = null; busca = ''; $('busca').value = ''; irPara('turmas'); }
 
 $('g-turmas').addEventListener('click', (e) => {
-  if (e.target.closest('[data-avulsa]')) { avulsa = true; alunoId = null; turmaId = null; carrinho.clear(); limites.clear(); irPara('venda'); return; }
+  if (e.target.closest('[data-avulsa]')) { limparBuscaProd(); avulsa = true; alunoId = null; turmaId = null; carrinho.clear(); limites.clear(); irPara('venda'); return; }
   const b = e.target.closest('[data-turma]'); if (!b) return; turmaId = b.dataset.turma; busca = ''; $('busca').value = ''; irPara('alunos'); });
-async function escolherAluno(id){ alunoId = id; carrinho.clear(); await carregarLimites(id); irPara('venda'); }
+async function escolherAluno(id){ limparBuscaProd(); alunoId = id; carrinho.clear(); await carregarLimites(id); irPara('venda'); }
 $('g-alunos').addEventListener('click', (e) => { const b = e.target.closest('[data-aluno]'); if (b) escolherAluno(b.dataset.aluno); });
 $('g-produtos').addEventListener('click', (e) => { const b = e.target.closest('[data-produto]'); if (b) somar(b.dataset.produto, 1); });
 $('carrinho').addEventListener('click', (e) => {
@@ -562,6 +588,9 @@ $('carrinho').addEventListener('click', (e) => {
 $('btn-limpar').addEventListener('click', () => { carrinho.clear(); atualizarVenda(); });
 $('btn-trocar').addEventListener('click', () => { carrinho.clear(); alunoId = null; if (avulsa) { avulsa = false; irPara('turmas'); } else irPara('alunos'); });
 $('btn-voltar-turmas').addEventListener('click', () => { turmaId = null; irPara('turmas'); });
+$('busca-prod').addEventListener('input', (e) => { buscaProd = e.target.value; renderProdutos(); });
+$('btn-so-disp').addEventListener('click', () => { soDisp = !soDisp; renderProdutos(); });
+function limparBuscaProd(){ buscaProd = ''; $('busca-prod').value = ''; }
 $('busca').addEventListener('input', (e) => { busca = e.target.value; renderAlunos(); });
 $('busca').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { const l = alunosFiltrados(); if (l.length === 1) escolherAluno(l[0].id); }
