@@ -137,6 +137,9 @@
   .ult{ margin-top:16px; font-size:13px; color:var(--soft); }
   .ult b{ color:var(--paper); }
   .ult li{ margin:3px 0; }
+  .ult li.canc{ text-decoration:line-through; opacity:.55; }
+  .ult li.canc i{ text-decoration:none; display:inline-block; }
+  .btn-canc{ font-family:'Nunito',sans-serif; font-weight:800; font-size:12px; padding:3px 9px; margin-left:6px; border:2px solid var(--line); border-radius:999px; background:var(--card-2,#fff); color:var(--text,inherit); cursor:pointer; }
   .ult ul{ margin:6px 0 0; padding-left:18px; }
 
   /* ---- janelas ---- */
@@ -305,7 +308,7 @@ const limites = new Map();   // produto_id -> quanto o aluno atual já comprou (
 let avulsa = false, cambio = 1;   // venda avulsa em R$ (cambio = reais por 1 WL)
 let turmaId = null, alunoId = null, busca = '';
 const carrinho = new Map();          // produto_id -> quantidade
-const vendas = [];                   // últimas vendas desta sessão
+let vendasDia = [];                  // vendas de hoje feitas por este usuário (vem do servidor)
 let vendendo = false, timerOk = null, pagamento = 'wl';
 
 // ---------------------------------------------------------------- aviso rápido
@@ -346,6 +349,7 @@ async function abrirCaixa(){
   $('link-painel').classList.toggle('hidden', somenteVendedor);
   $('quem').textContent = session.user.email + ' · ' + cargo;
   await carregarTudo();
+  await carregarVendasDia();
   irPara('turmas');
 }
 
@@ -354,6 +358,11 @@ async function carregarProdutos(){
   const { data, error } = await supabase.rpc('fn_caixa_produtos');
   if (error) { toast('Erro ao carregar produtos: ' + error.message, true); return; }
   produtos = data || [];
+}
+async function carregarVendasDia(){
+  const { data, error } = await supabase.rpc('fn_caixa_vendas_do_dia');
+  vendasDia = error ? [] : (data || []);
+  if (etapa === 'turmas') renderTurmas();
 }
 async function carregarTudo(){
   const rt = await supabase.rpc('fn_caixa_turmas');
@@ -423,8 +432,13 @@ function renderTurmas(){
     const n = alunos.filter(a => a.turma_id === t.id).length;
     return `<button class="big turma" data-turma="${t.id}">${esc(t.nome)}<small>${n} aluno${n === 1 ? '' : 's'}</small></button>`;
   }).join('');
-  $('ult').innerHTML = vendas.length
-    ? `<b>Últimas vendas</b><ul>${vendas.slice(0, 5).map(v => `<li>${v.hora} · ${esc(v.nome)} · <b>${v.brl ? fmtBRL(v.total) : fmt(v.total)}</b></li>`).join('')}</ul>` : '';
+  $('ult').innerHTML = vendasDia.length
+    ? `<b>Minhas vendas de hoje</b><ul class="lista-vendas">${vendasDia.slice(0, 8).map((v, i) => {
+        const canc = v.status === 'cancelada';
+        const hora = new Date(v.criado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
+        const valor = v.tipo === 'avulsa' ? fmtBRL(v.total_brl) : fmt(v.total_wl);
+        return `<li class="${canc ? 'canc' : ''}">${hora} · ${esc(v.quem)} · ${esc(v.itens)} · <b>${valor}</b>${canc ? ' · <i>cancelada</i>' : ` <button class="btn-canc" data-cancelar="${i}">↩️ Cancelar</button>`}</li>`;
+      }).join('')}</ul>` : '';
 }
 
 function alunosFiltrados(){
@@ -556,6 +570,35 @@ $('btn-finalizar').addEventListener('click', abrirConfirmacao);
 $('btn-finalizar-2').addEventListener('click', abrirConfirmacao);
 
 // ---------------------------------------------------------------- confirmar e vender
+$('ult').addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-cancelar]'); if (!b) return;
+  const v = vendasDia[parseInt(b.dataset.cancelar, 10)]; if (v) abrirCancelamento(v);
+});
+function abrirCancelamento(v){
+  const valor = v.tipo === 'avulsa' ? fmtBRL(v.total_brl) : fmt(v.total_wl);
+  $('janela').className = '';
+  $('janela').innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">
+    <h3>↩️ Cancelar venda?</h3>
+    <p><b>${esc(v.quem)}</b> · ${valor}</p>
+    <p style="color:var(--soft); font-size:15px;">${esc(v.itens)}</p>
+    <p class="dica-pag">${v.tipo === 'aluno' ? 'O valor volta para o saldo do aluno (fica registrado no extrato). ' : 'A venda fica marcada como cancelada. '}O estoque dos produtos volta.</p>
+    <input id="canc-motivo" type="text" maxlength="200" placeholder="Motivo (obrigatório)" style="width:100%; box-sizing:border-box; margin-top:10px; padding:14px; font:inherit; font-size:17px; border:3px solid var(--line); border-radius:16px;">
+    <p class="erro" id="erro-venda"></p>
+    <div class="acoes"><button class="confirmar" id="btn-confirmar-canc">↩️ Cancelar a venda</button><button class="btn voltar" id="btn-voltar">Manter a venda</button></div>
+  </div></div>`;
+  $('canc-motivo').focus();
+  $('btn-voltar').addEventListener('click', fecharJanela);
+  $('btn-confirmar-canc').addEventListener('click', async () => {
+    const motivo = $('canc-motivo').value.trim();
+    if (!motivo) { $('erro-venda').textContent = '⚠️ Informe o motivo.'; return; }
+    const btn = $('btn-confirmar-canc'); btn.disabled = true; btn.textContent = 'Cancelando…';
+    const { error } = await supabase.rpc('fn_caixa_cancelar_venda', { p_tipo: v.tipo, p_id: v.id, p_motivo: motivo });
+    if (error) { btn.disabled = false; btn.textContent = '↩️ Cancelar a venda'; $('erro-venda').textContent = '⚠️ ' + error.message.replace(/^.*?: /, ''); return; }
+    fecharJanela();
+    toast(v.tipo === 'aluno' ? '↩️ Venda cancelada e valor devolvido ao aluno.' : '↩️ Venda cancelada.');
+    await carregarTudo(); await carregarVendasDia();
+  });
+}
 function fecharJanela(){ $('janela').classList.add('hidden'); $('janela').innerHTML = ''; clearTimeout(timerOk); }
 
 function abrirConfirmacao(){
@@ -616,9 +659,9 @@ async function vender(){
   const novoSaldo = brl ? null : data?.novo_saldo;
   if (novoSaldo != null) a.saldo = novoSaldo;
   const totalFinal = brl && data?.total_brl != null ? Number(data.total_brl) : total;
-  vendas.unshift({ nome: a.nome, total: totalFinal, brl, hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) });
   mostrarSucesso(a, totalFinal, novoSaldo, brl, !avulsa);
   await carregarProdutos();
+  await carregarVendasDia();
   novaVenda();          // volta para a tela inicial (turmas)
 }
 

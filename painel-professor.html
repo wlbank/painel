@@ -726,7 +726,7 @@
       <h3>🧾 Vendas do caixa</h3>
       <div style="max-height:560px; overflow-y:auto;">
         <table class="ledger">
-          <thead><tr><th>Data e hora</th><th>Tipo</th><th>Quem</th><th>Itens</th><th style="text-align:right;">Total</th><th>Operador</th></tr></thead>
+          <thead><tr><th>Data e hora</th><th>Tipo</th><th>Quem</th><th>Itens</th><th style="text-align:right;">Total</th><th>Operador</th><th>Ações</th></tr></thead>
           <tbody id="corpo-rel-caixa"></tbody>
         </table>
       </div>
@@ -3481,8 +3481,10 @@ async function carregarRelCaixa(){
   const { data, error } = await supabase.rpc('fn_relatorio_caixa', { p_inicio: dataInicioRelCaixa(), p_fim: null });
   if (error) { toast('Erro no relatório: ' + error.message.replace(/^.*?: /, '') + ' (rodou o fix_venda_avulsa.sql?)', true); return; }
   linhasRelCaixa = data || [];
-  const av = linhasRelCaixa.filter(l => l.tipo === 'avulsa');
-  const al = linhasRelCaixa.filter(l => l.tipo === 'aluno');
+  const ativas = linhasRelCaixa.filter(l => l.status !== 'cancelada');
+  const av = ativas.filter(l => l.tipo === 'avulsa');
+  const al = ativas.filter(l => l.tipo === 'aluno');
+  const nCanc = linhasRelCaixa.length - ativas.length;
   const somaBRL = av.reduce((t, l) => t + Number(l.total_brl || 0), 0);
   const somaWLav = av.reduce((t, l) => t + Number(l.total_wl || 0), 0);
   const somaWL = al.reduce((t, l) => t + Number(l.total_wl || 0), 0);
@@ -3491,7 +3493,8 @@ async function carregarRelCaixa(){
     { t: 'Nº de vendas em R$', v: av.length, c: 'mint', i: '🧾' },
     { t: 'Vendas a alunos (WL)', v: fmt(somaWL), c: 'violet', i: '🎒' },
     { t: 'Nº de vendas a alunos', v: al.length, c: 'pink', i: '🛒' },
-    { t: 'Vendas em R$ (valor em WL)', v: fmt(somaWLav), c: 'sun-2', i: '💱' }
+    { t: 'Vendas em R$ (valor em WL)', v: fmt(somaWLav), c: 'sun-2', i: '💱' },
+    { t: 'Vendas canceladas', v: nCanc, c: 'pink', i: '↩️' }
   ];
   $('rc-resumo').innerHTML = cartoes.map(c => `
     <div class="cartao" style="margin-bottom:0; border-top-color:var(--${c.c}); display:flex; align-items:center; gap:12px;">
@@ -3499,23 +3502,61 @@ async function carregarRelCaixa(){
       <div><div style="font-size:11.5px; color:var(--ink-soft); text-transform:uppercase; letter-spacing:0.06em;">${c.t}</div>
       <div class="mono" style="font-size:21px; font-weight:700; color:var(--${c.c});">${c.v}</div></div>
     </div>`).join('');
-  $('corpo-rel-caixa').innerHTML = linhasRelCaixa.map(l => `
+  const souSuper = cargoUsuarioAtual === 'superadmin';
+  $('corpo-rel-caixa').innerHTML = linhasRelCaixa.map((l, i) => {
+    const canc = l.status === 'cancelada';
+    const riscar = canc ? 'text-decoration:line-through; opacity:0.6;' : '';
+    return `
     <tr>
-      <td class="mono" style="font-size:12px;">${fmtDataHora(l.criado_em)}</td>
-      <td>${l.tipo === 'avulsa' ? (l.quem === 'Venda avulsa' ? '💵 Avulsa (R$)' : '💵 Aluno em R$') : '🎒 Aluno (WL)'}</td>
-      <td>${escAc(l.quem)}</td>
-      <td style="font-size:12.5px;">${escAc(l.itens)}</td>
-      <td class="mono" style="text-align:right; font-weight:700;">${l.tipo === 'avulsa' ? fmtBRLp(l.total_brl) + `<div style="font-size:11px; font-weight:400; color:var(--ink-soft);">${fmt(l.total_wl)} · 1 WL = ${fmtBRLp(l.cambio)}</div>` : fmt(l.total_wl)}</td>
+      <td class="mono" style="font-size:12px; ${riscar}">${fmtDataHora(l.criado_em)}</td>
+      <td style="${riscar}">${l.tipo === 'avulsa' ? (l.quem === 'Venda avulsa' ? '💵 Avulsa (R$)' : '💵 Aluno em R$') : '🎒 Aluno (WL)'}</td>
+      <td style="${riscar}">${escAc(l.quem)}</td>
+      <td style="font-size:12.5px;"><span style="${riscar}">${escAc(l.itens)}</span>${canc ? `<div style="color:var(--pink); font-size:11.5px; margin-top:3px;">↩️ Cancelada${l.cancelada_por ? ' por ' + escAc(l.cancelada_por) : ''}${l.cancelada_em ? ' em ' + fmtDataHora(l.cancelada_em) : ''}${l.motivo ? ' — ' + escAc(l.motivo) : ''}${l.tipo === 'aluno' ? ' (valor devolvido ao saldo)' : ''}</div>` : ''}</td>
+      <td class="mono" style="text-align:right; font-weight:700; ${riscar}">${l.tipo === 'avulsa' ? fmtBRLp(l.total_brl) + `<div style="font-size:11px; font-weight:400; color:var(--ink-soft);">${fmt(l.total_wl)} · 1 WL = ${fmtBRLp(l.cambio)}</div>` : fmt(l.total_wl)}</td>
       <td style="font-size:12px;">${escAc(l.usuario || '')}</td>
-    </tr>`).join('') || '<tr><td colspan="6" style="color:var(--ink-soft);">Nenhuma venda no período.</td></tr>';
+      <td style="white-space:nowrap;">
+        ${canc ? '' : `<button class="btn-ghost btn-small" data-cancelar-venda="${i}">↩️ Cancelar</button>`}
+        ${souSuper ? `<button class="btn-ghost btn-small" data-excluir-venda="${i}" title="Apaga sem deixar registro">🗑️ Excluir</button>` : ''}
+      </td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" style="color:var(--ink-soft);">Nenhuma venda no período.</td></tr>';
   $('btn-exportar-rel-caixa').classList.toggle('hidden', !linhasRelCaixa.length);
   $('rc-limite').classList.toggle('hidden', linhasRelCaixa.length < 1000);
 }
 
+$('corpo-rel-caixa').addEventListener('click', async (ev) => {
+  const bc = ev.target.closest('[data-cancelar-venda]');
+  const be = ev.target.closest('[data-excluir-venda]');
+  const b = bc || be;
+  if (!b) return;
+  const l = linhasRelCaixa[parseInt(b.dataset.cancelarVenda ?? b.dataset.excluirVenda, 10)];
+  if (!l) return;
+  const resumo = `${l.quem} — ${l.itens} — ${l.tipo === 'avulsa' ? fmtBRLp(l.total_brl) : fmt(l.total_wl)}`;
+  if (bc) {
+    const motivo = prompt(`Cancelar esta venda?\n${resumo}\n\n` +
+      (l.tipo === 'aluno' ? 'O valor volta para o saldo do aluno e o estorno fica no extrato.\n' : 'A venda fica marcada como cancelada no histórico.\n') +
+      'O estoque dos produtos volta.\n\nMotivo do cancelamento:');
+    if (motivo === null) return;
+    if (!motivo.trim()) { toast('Informe o motivo do cancelamento.', true); return; }
+    const { error } = await supabase.rpc('fn_caixa_cancelar_venda', { p_tipo: l.tipo, p_id: l.id, p_motivo: motivo.trim() });
+    if (error) { toast('Erro: ' + error.message.replace(/^.*?: /, '') + ' (rodou o fix_cancelar_venda.sql?)', true); return; }
+    toast('↩️ Venda cancelada' + (l.tipo === 'aluno' ? ' e valor devolvido ao aluno.' : '.'));
+  } else {
+    if (!confirm(`EXCLUIR esta venda sem deixar registro?\n${resumo}\n\n` +
+      (l.tipo === 'aluno' ? 'A compra some do extrato do aluno e o saldo/juros são recalculados como se nunca tivesse existido.\n' : '') +
+      'O estoque volta (se a venda não estava cancelada). Não dá para desfazer.')) return;
+    const { error } = await supabase.rpc('fn_excluir_venda', { p_tipo: l.tipo, p_id: l.id });
+    if (error) { toast('Erro: ' + error.message.replace(/^.*?: /, '') + ' (rodou o fix_cancelar_venda.sql?)', true); return; }
+    toast('🗑️ Venda excluída.');
+  }
+  await carregarRelCaixa();
+});
+
 $('btn-exportar-rel-caixa').addEventListener('click', () => {
-  const csv = [['Data e hora','Tipo','Quem','Itens','Total em R$','Total em WL','Câmbio (R$ por WL)','Operador']]
+  const csv = [['Data e hora','Tipo','Quem','Itens','Total em R$','Total em WL','Câmbio (R$ por WL)','Operador','Situação','Motivo do cancelamento','Cancelada por']]
     .concat(linhasRelCaixa.map(l => [fmtDataHora(l.criado_em), l.tipo === 'avulsa' ? (l.quem === 'Venda avulsa' ? 'Avulsa (R$)' : 'Aluno em R$') : 'Aluno (WL)', l.quem, l.itens,
-      l.total_brl != null ? String(l.total_brl).replace('.', ',') : '', String(l.total_wl).replace('.', ','), l.cambio != null ? String(l.cambio).replace('.', ',') : '', l.usuario || '']))
+      l.total_brl != null ? String(l.total_brl).replace('.', ',') : '', String(l.total_wl).replace('.', ','), l.cambio != null ? String(l.cambio).replace('.', ',') : '', l.usuario || '',
+      l.status === 'cancelada' ? 'Cancelada' : 'Ativa', l.motivo || '', l.cancelada_por || '']))
     .map(r => r.map(c => '"' + String(c).replace(/"/g, '""') + '"').join(';')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
