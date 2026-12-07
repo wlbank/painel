@@ -357,6 +357,7 @@
 
       <div class="cartao">
         <button id="btn-novo-aluno" class="btn-gold btn-small">👤 + Novo aluno</button>
+        <button id="btn-carteirinhas" class="btn-ghost btn-small">🪪 Carteirinhas com QR (imprimir)</button>
       </div>
 
       <table class="ledger" id="tabela-alunos">
@@ -640,6 +641,7 @@
         </table>
 
         <button id="btn-novo-produto" class="btn-gold btn-small">✨ Novo produto</button>
+        <button id="btn-etiquetas" class="btn-ghost btn-small">🏷️ Etiquetas com código de barras (imprimir)</button>
       </div>
 
       <div class="cartao">
@@ -890,6 +892,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 <script type="module">
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
@@ -2938,7 +2941,7 @@ async function carregarProdutosCache(){
 function renderTabelaProdutos(){
   $('corpo-produtos').innerHTML = produtosCache.map(p => `
     <tr>
-      <td>${p.nome}${p.ativo ? '' : ' <span style="color:var(--ink-soft); font-size:11px;">(inativo)</span>'}</td>
+      <td>${p.nome}${p.ativo ? '' : ' <span style="color:var(--ink-soft); font-size:11px;">(inativo)</span>'}${p.codigo_barras ? `<div class="mono" style="font-size:11px; color:var(--ink-soft);">📷 ${p.codigo_barras}</div>` : ''}</td>
       <td class="mono">${fmt(p.preco)}</td>
       <td class="mono">${p.aceita_brl ? fmtBRLp(precoBRLEfetivo(p)) + (p.preco_brl != null ? ' <span style="font-size:10.5px; color:var(--ink-soft);">(manual)</span>' : '') : '<span style="color:var(--ink-soft);">só WL</span>'}</td>
       <td class="mono">${p.estoque === null ? '∞' : p.estoque}</td>
@@ -2996,6 +2999,12 @@ async function abrirModalProduto(p){
           </label>
         </div>
       </div>
+      <div class="field"><label>📷 Código de barras (para o leitor do caixa; em branco = sem código)</label>
+        <div style="display:flex; gap:8px;">
+          <input type="text" id="prod-codigo" class="mono" maxlength="40" placeholder="Leia o da embalagem ou gere um" autocomplete="off" style="flex:1;">
+          <button type="button" class="btn-ghost btn-small" id="prod-codigo-gerar">Gerar</button>
+        </div>
+      </div>
 
       <div style="border:2px dashed var(--border-soft, rgba(128,128,128,.45)); border-radius:16px; padding:12px 14px; margin:6px 0 14px;">
         <label style="display:flex; align-items:center; gap:8px; font-size:14.5px; font-weight:800; cursor:pointer;">
@@ -3030,6 +3039,10 @@ async function abrirModalProduto(p){
   $('prod-preco').value = p?.preco ?? '';
   $('prod-estoque').value = p?.estoque ?? '';
   $('prod-max').value = p?.max_por_aluno ?? '';
+  $('prod-codigo').value = p?.codigo_barras ?? '';
+  $('prod-codigo-gerar').addEventListener('click', () => { $('prod-codigo').value = gerarCodigoProduto(); });
+  // leitor USB digita o código e dá Enter: não deixa o Enter salvar/fechar sem querer
+  $('prod-codigo').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
   $('prod-ativo').checked = p ? !!p.ativo : true;
   $('prod-aceita-brl').checked = !!p?.aceita_brl;
   $('prod-preco-brl').value = p?.preco_brl ?? '';
@@ -3074,6 +3087,7 @@ async function abrirModalProduto(p){
     if (precoBRL !== null && (isNaN(precoBRL) || precoBRL <= 0)) return erro('Preço em R$ inválido.');
     const dados = {
       nome, descricao: $('prod-desc').value.trim() || null, preco, estoque, max_por_aluno: maxAluno,
+      codigo_barras: $('prod-codigo').value.trim() || null,
       ativo: $('prod-ativo').checked, aceita_brl: $('prod-aceita-brl').checked, preco_brl: precoBRL
     };
     $('prod-salvar').disabled = true;
@@ -3081,7 +3095,7 @@ async function abrirModalProduto(p){
       ? await supabase.from('produtos').update(dados).eq('id', p.id)
       : await supabase.from('produtos').insert(dados);
     $('prod-salvar').disabled = false;
-    if (error) return erro(error.message + (/aceita_brl|preco_brl/.test(error.message) ? ' (rodou o fix_venda_avulsa.sql no Supabase?)' : ''));
+    if (error) return erro(error.message + (/aceita_brl|preco_brl/.test(error.message) ? ' (rodou o fix_venda_avulsa.sql no Supabase?)' : /codigo_barras/.test(error.message) ? (/duplicate|unique/i.test(error.message) ? ' — este código já pertence a outro produto.' : ' (rodou o fix_codigo_barras.sql no Supabase?)') : ''));
     fechar();
     await carregarProdutosCache();
     renderTabelaProdutos();
@@ -3102,6 +3116,92 @@ async function excluirProduto(id){
 }
 
 $('btn-novo-produto').addEventListener('click', () => abrirModalProduto(null));
+
+// ---------------------------------------------------------------- CÓDIGO DE BARRAS (etiquetas) e QR DO ALUNO (carteirinhas)
+function gerarCodigoProduto(){
+  const usados = new Set(produtosCache.map(p => p.codigo_barras).filter(Boolean));
+  for (let i = 0; i < 50; i++) {
+    const c = 'WL' + String(Math.floor(Math.random() * 1e6)).padStart(6, '0');
+    if (!usados.has(c)) return c;
+  }
+  return 'WL' + Date.now().toString().slice(-8);
+}
+const escH = (t) => String(t ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+// Abre uma janela só com as etiquetas/cartões e chama a impressão
+function imprimirFolha(titulo, css, corpo){
+  const w = window.open('', '_blank');
+  if (!w) { toast('O navegador bloqueou a janela de impressão. Libere pop-ups para este site.', true); return; }
+  w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${escH(titulo)}</title>
+    <style>*{box-sizing:border-box} body{font-family:Arial,Helvetica,sans-serif; margin:10mm; color:#000}
+    .barra{margin-bottom:10px; font-size:14px} @media print{.barra{display:none} body{margin:6mm}} ${css}</style></head>
+    <body><div class="barra"><button onclick="window.print()">🖨️ Imprimir</button> &nbsp; Dica: em "Mais configurações" desative cabeçalhos e rodapés.</div>${corpo}</body></html>`);
+  w.document.close();
+}
+
+// ---- etiquetas de produtos
+$('btn-etiquetas').addEventListener('click', () => {
+  if (typeof JsBarcode === 'undefined') { toast('Não carreguei o gerador de código de barras (internet?). Recarregue a página.', true); return; }
+  const lista = produtosCache.filter(p => p.ativo);
+  if (!lista.length) { toast('Nenhum produto ativo.', true); return; }
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay';
+  overlay.innerHTML = `<div class="modal" style="max-width:560px; max-height:92vh; overflow-y:auto;">
+    <header><h3>🏷️ Etiquetas de produtos</h3><button class="fechar-x" id="et-fechar">✕</button></header>
+    <p style="font-size:13px; color:var(--ink-soft);">Marque os produtos. Os que ainda não têm código recebem um automático ao imprimir (fica salvo no produto).</p>
+    <label style="display:flex; gap:8px; align-items:center; font-weight:700; margin:8px 0;"><input type="checkbox" id="et-todos" checked style="width:auto;"> Selecionar todos</label>
+    <div id="et-lista" style="max-height:44vh; overflow:auto; border:2px solid var(--border); border-radius:12px; padding:6px 10px;">
+      ${lista.map(p => `<label style="display:flex; gap:8px; align-items:center; padding:5px 0;"><input type="checkbox" class="et-ck" value="${p.id}" checked style="width:auto;"><span style="flex:1;">${escH(p.nome)}</span><span class="mono" style="font-size:12px; color:var(--ink-soft);">${p.codigo_barras ? escH(p.codigo_barras) : 'sem código'}</span></label>`).join('')}
+    </div>
+    <div class="field" style="margin-top:10px;"><label>Cópias de cada etiqueta</label><input type="number" id="et-copias" min="1" max="20" value="1" style="width:90px;"></div>
+    <button class="btn-gold" id="et-imprimir" style="width:100%;">🖨️ Gerar folha de etiquetas</button>
+    <div class="erro-modal" id="et-erro"></div></div>`;
+  document.body.appendChild(overlay);
+  const fechar = () => overlay.remove();
+  overlay.querySelector('#et-fechar').addEventListener('click', fechar);
+  overlay.querySelector('#et-todos').addEventListener('change', (e) => overlay.querySelectorAll('.et-ck').forEach(c => c.checked = e.target.checked));
+  overlay.querySelector('#et-imprimir').addEventListener('click', async () => {
+    const ids = [...overlay.querySelectorAll('.et-ck:checked')].map(c => c.value);
+    if (!ids.length) { overlay.querySelector('#et-erro').textContent = '⚠️ Marque pelo menos um produto.'; return; }
+    const copias = Math.max(1, Math.min(20, parseInt(overlay.querySelector('#et-copias').value, 10) || 1));
+    const sel = produtosCache.filter(p => ids.includes(p.id));
+    for (const p of sel.filter(p => !p.codigo_barras)) {                      // gera e salva os que faltam
+      const c = gerarCodigoProduto();
+      const { error } = await supabase.from('produtos').update({ codigo_barras: c }).eq('id', p.id);
+      if (error) { overlay.querySelector('#et-erro').textContent = '⚠️ ' + error.message + ' (rodou o fix_codigo_barras.sql?)'; return; }
+      p.codigo_barras = c;
+    }
+    const cards = [];
+    for (const p of sel) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      JsBarcode(svg, p.codigo_barras, { format: 'CODE128', width: 2, height: 50, fontSize: 14, margin: 0, displayValue: true });
+      const brl = p.aceita_brl ? ` · ${fmtBRLp(precoBRLEfetivo(p))}` : '';
+      for (let i = 0; i < copias; i++) cards.push(`<div class="et"><div class="n">${escH(p.nome)}</div><div class="p">${fmt(p.preco)}${brl}</div>${svg.outerHTML}</div>`);
+    }
+    imprimirFolha('Etiquetas WL Bank',
+      '.grade{display:grid; grid-template-columns:repeat(3,1fr); gap:4mm} .et{border:1px dashed #888; border-radius:3mm; padding:3mm; text-align:center; break-inside:avoid} .et .n{font-weight:700; font-size:13px} .et .p{font-size:12px; margin:2px 0 4px} .et svg{max-width:100%; height:auto}',
+      `<div class="grade">${cards.join('')}</div>`);
+    await carregarProdutosCache(); renderTabelaProdutos();
+    fechar();
+  });
+});
+
+// ---- carteirinhas dos alunos (QR que o caixa lê para escolher o aluno)
+$('btn-carteirinhas').addEventListener('click', async () => {
+  if (typeof QRCode === 'undefined') { toast('Não carreguei o gerador de QR Code (internet?). Recarregue a página.', true); return; }
+  if (!turmaAtualId || !alunosCache.length) { toast('Selecione uma turma com alunos.', true); return; }
+  const turma = turmasCache.find(t => t.id === turmaAtualId)?.nome || '';
+  const lista = alunosCache.filter(a => !a.situacao || a.situacao === 'ativo');
+  const itens = [];
+  for (const a of (lista.length ? lista : alunosCache)) {
+    const url = await QRCode.toDataURL('WLB-A:' + a.id, { width: 220, margin: 1, errorCorrectionLevel: 'M' });
+    itens.push(`<div class="cart"><img src="${url}" alt="QR"><div class="t"><div class="n">${escH(a.nome)}</div><div class="s">${escH(turma)}${a.numero != null ? ' · nº ' + escH(a.numero) : ''}</div><div class="l">WL Bank</div></div></div>`);
+  }
+  imprimirFolha('Carteirinhas ' + turma,
+    '.grade{display:grid; grid-template-columns:repeat(2,1fr); gap:4mm} .cart{display:flex; align-items:center; gap:4mm; border:1px dashed #888; border-radius:3mm; padding:3mm; break-inside:avoid} .cart img{width:30mm; height:30mm} .cart .n{font-weight:700; font-size:15px} .cart .s{font-size:13px; margin-top:2px} .cart .l{font-size:11px; color:#555; margin-top:6px}',
+    `<h3 style="margin:0 0 6px;">${escH(turma)}</h3><div class="grade">${itens.join('')}</div>`);
+});
+
 
 async function carregarPedidosLoja(){
   const cont = $('lista-pedidos-loja');

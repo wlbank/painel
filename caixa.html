@@ -159,6 +159,22 @@
   .modal .confirmar:disabled{ opacity:.6; }
   .modal .voltar{ font-size:20px; padding:16px; }
   .ok-icone{ font-size:78px; line-height:1; }
+  /* leitor de código (câmera) */
+  .leitor{ position:fixed; inset:0; z-index:45; background:var(--bg,#8ad8f2); display:flex; flex-direction:column; gap:10px; padding:12px 12px calc(12px + env(safe-area-inset-bottom)); }
+  .leitor .lt{ display:flex; align-items:center; gap:10px; }
+  .leitor .lt h2{ margin:0; flex:1; font-family:'Lilita One',sans-serif; font-weight:400; font-size:26px; }
+  .leitor-cam{ flex:1; min-height:0; border:3px solid var(--line); border-radius:22px; overflow:hidden; background:#111; position:relative; }
+  .leitor-cam video{ object-fit:cover; }
+  .leitor-msg{ flex-shrink:0; min-height:54px; display:flex; align-items:center; justify-content:center; text-align:center; padding:10px 14px; border:3px solid var(--line); border-radius:18px; background:var(--card); font-weight:900; font-size:19px; }
+  .leitor-msg.ok{ background:var(--mint); color:#0F2A22; }
+  .leitor-msg.ruim{ background:var(--coral); color:#2A1A5E; }
+  .leitor-quem{ flex-shrink:0; padding:10px 14px; border:3px solid var(--line); border-radius:18px; background:var(--card); font-weight:800; font-size:16px; display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  .leitor-quem b{ font-size:18px; }
+  .leitor .lb{ display:flex; gap:10px; flex-shrink:0; }
+  .leitor .lb .btn{ flex:1; font-size:18px; padding:14px 8px; }
+  .leitor .lb .finalizar{ flex:1.2; width:auto; font-size:22px; padding:14px 8px; }
+  .lista-venda{ text-align:left; margin:10px 0; max-height:46vh; overflow:auto; }
+  .lista-venda .cli{ margin:6px 0; }
 
   .toast{ position:fixed; bottom:96px; left:16px; right:16px; max-width:420px; margin:0 auto; background:var(--mint); color:#0F2A22; border:3px solid var(--line); border-radius:18px; padding:14px 18px; font-size:16px; font-weight:800; box-shadow:0 5px 0 var(--line); z-index:80; text-align:center; }
   .toast.erro{ background:var(--coral); color:#2A1A5E; }
@@ -227,6 +243,7 @@
       <div><h1>Caixa</h1><small id="quem">—</small></div>
     </div>
     <div class="topo-dir">
+      <button class="btn" id="btn-ler" title="Ler QR do aluno e código de barras dos produtos">📷 Ler código</button>
       <select id="seletor-tema" class="btn" aria-label="Tema">
         <option value="sistema">🖥️ Auto</option>
         <option value="claro">☀️ Claro</option>
@@ -271,6 +288,7 @@
           <div class="linha-total"><span class="t">Total</span><span class="v" id="total">WL 0,00</span></div>
           <div class="depois" id="depois"></div>
           <button class="finalizar" id="btn-finalizar" disabled>✅ Finalizar venda</button>
+          <button class="btn limpar" id="btn-lista-2">📋 Ver lista antes de fechar</button>
           <button class="btn limpar" id="btn-limpar">🧹 Limpar itens</button>
           <button class="btn limpar" id="btn-trocar">👤 Trocar aluno</button>
         </aside>
@@ -280,6 +298,7 @@
 
   <div class="barra-fixa" id="barra-fixa">
     <div class="bt"><small id="bf-info">Nenhum item</small><b id="bf-total">WL 0,00</b></div>
+    <button class="btn" id="btn-lista" aria-label="Ver lista de compras" style="padding:14px 14px;">📋</button>
     <button class="finalizar" id="btn-finalizar-2" disabled>✅ Finalizar</button>
   </div>
 </div>
@@ -293,6 +312,16 @@
   window.addEventListener('unhandledrejection', function(e){ avisoFalha('Erro: '+((e.reason&&e.reason.message)||e.reason)); });
 </script>
 <div id="toast" class="toast hidden" role="status"></div>
+<div id="leitor" class="leitor hidden" role="dialog" aria-label="Leitor de código">
+  <div class="lt"><h2>📷 Leitor de código</h2><button class="btn" id="leitor-fechar">✖ Fechar</button></div>
+  <div class="leitor-quem" id="leitor-quem"></div>
+  <div class="leitor-cam" id="leitor-cam"></div>
+  <div class="leitor-msg" id="leitor-msg">Aponte para o QR do aluno ou para o código do produto</div>
+  <div class="lb">
+    <button class="btn" id="leitor-lista">📋 Ver lista</button>
+    <button class="finalizar" id="leitor-finalizar" disabled>✅ Finalizar</button>
+  </div>
+</div>
 <div id="janela" class="hidden"></div>
 
 <script type="module">
@@ -323,7 +352,9 @@ let vendendo = false, timerOk = null, pagamento = 'wl';
 
 // ---------------------------------------------------------------- aviso rápido
 let tToast;
+let leitor = null, leitorAberto = false, leitorOcupado = false, ultimaLeitura = { c: '', t: 0 };
 function toast(msg, erro = false){
+  if (leitorAberto && $('janela').classList.contains('hidden')) { msgLeitor(msg, erro ? 'ruim' : 'ok'); return; }   // com o leitor aberto, o aviso vai na faixa do leitor
   const el = $('toast');
   el.textContent = msg; el.className = 'toast' + (erro ? ' erro' : '');
   clearTimeout(tToast); tToast = setTimeout(() => el.classList.add('hidden'), erro ? 5000 : 2500);
@@ -421,6 +452,7 @@ function render(){
   if (etapa === 'turmas') renderTurmas();
   if (etapa === 'alunos') renderAlunos();
   if (etapa === 'venda') { renderFicha(); renderProdutos(); renderCarrinho(); }
+  renderLeitor();
 }
 function renderTrilha(){
   const partes = [];
@@ -552,16 +584,17 @@ function renderCarrinho(){
 }
 
 // ---------------------------------------------------------------- ações
-function atualizarVenda(){ renderFicha(); renderProdutos(); renderCarrinho(); }
+function atualizarVenda(){ renderFicha(); renderProdutos(); renderCarrinho(); renderLeitor(); }
 function somar(id, d){
-  const p = produtos.find(x => x.id === id); if (!p) return;
+  const p = produtos.find(x => x.id === id); if (!p) return false;
   const novo = (carrinho.get(id) || 0) + d;
   if (novo <= 0) carrinho.delete(id);
-  else if (p.estoque != null && novo > p.estoque) { toast(`Só há ${p.estoque} em estoque de "${p.nome}".`, true); return; }
-  else if (d > 0 && podeLevar(p) <= 0) { toast(`Limite de ${p.max_por_aluno} por aluno para "${p.nome}".`, true); return; }
-  else if (d > 0 && !p.aceita_brl && cents(precoDe(p)) > restoCents()) { toast('Saldo insuficiente para esse item.', true); return; }
+  else if (p.estoque != null && novo > p.estoque) { toast(`Só há ${p.estoque} em estoque de "${p.nome}".`, true); return false; }
+  else if (d > 0 && podeLevar(p) <= 0) { toast(`Limite de ${p.max_por_aluno} por aluno para "${p.nome}".`, true); return false; }
+  else if (d > 0 && !p.aceita_brl && cents(precoDe(p)) > restoCents()) { toast('Saldo insuficiente para esse item.', true); return false; }
   else carrinho.set(id, novo);
   atualizarVenda();
+  return true;
 }
 function voltarUmPasso(){
   carrinho.clear();
@@ -593,7 +626,10 @@ $('btn-so-disp').addEventListener('click', () => { soDisp = !soDisp; renderProdu
 function limparBuscaProd(){ buscaProd = ''; $('busca-prod').value = ''; }
 $('busca').addEventListener('input', (e) => { busca = e.target.value; renderAlunos(); });
 $('busca').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { const l = alunosFiltrados(); if (l.length === 1) escolherAluno(l[0].id); }
+  if (e.key === 'Enter') {
+    if (e.target.value.trim().startsWith(PREF_ALUNO)) { const c = e.target.value; e.target.value = ''; busca = ''; processarCodigo(c).then(r => { toast(r.msg, !r.ok); bip(r.ok); }); return; }
+    const l = alunosFiltrados(); if (l.length === 1) escolherAluno(l[0].id);
+  }
 });
 $('btn-finalizar').addEventListener('click', abrirConfirmacao);
 $('btn-finalizar-2').addEventListener('click', abrirConfirmacao);
@@ -712,6 +748,170 @@ function mostrarSucesso(a, total, novoSaldo, brl = false, comAluno = false){
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('janela').classList.contains('hidden')) fecharJanela();
 });
+
+// ---------------------------------------------------------------- leitor de código (câmera / leitor USB) + lista
+// QR do aluno: "WLB-A:<id do aluno>" (gerado no painel, Alunos → 🪪 Carteirinhas). Produto: o código de barras cadastrado.
+const PREF_ALUNO = 'WLB-A:';
+
+function bip(ok){
+  try {
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+    const ac = bip.ac || (bip.ac = new C()); const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.value = ok ? 880 : 220; g.gain.value = 0.08; o.connect(g); g.connect(ac.destination);
+    o.start(); o.stop(ac.currentTime + (ok ? 0.09 : 0.22));
+  } catch (_) {}
+  try { navigator.vibrate && navigator.vibrate(ok ? 50 : [90, 60, 90]); } catch (_) {}
+}
+function msgLeitor(txt, tipo){ const m = $('leitor-msg'); m.textContent = txt; m.className = 'leitor-msg' + (tipo ? ' ' + tipo : ''); }
+
+// Recebe um código lido (câmera, leitor USB ou digitado). Retorna {ok, msg}.
+async function processarCodigo(bruto){
+  const c = String(bruto ?? '').trim();
+  if (!c) return { ok: false, msg: '' };
+  if (c.startsWith(PREF_ALUNO)) {
+    const a = alunos.find(x => x.id === c.slice(PREF_ALUNO.length));
+    if (!a) return { ok: false, msg: 'QR de aluno não reconhecido' };
+    if (etapa === 'venda' && !avulsa && alunoId === a.id) return { ok: true, msg: `👤 ${a.nome} já está na venda` };
+    if (etapa === 'venda' && carrinho.size) return { ok: false, msg: 'Finalize ou limpe a venda atual antes de trocar de aluno' };
+    limparBuscaProd(); avulsa = false; turmaId = a.turma_id; carrinho.clear();
+    await escolherAluno(a.id);
+    return { ok: true, msg: `👤 ${a.nome} · ${nomeTurma(a.turma_id)}` };
+  }
+  const p = produtos.find(x => x.codigo_barras && norm(x.codigo_barras) === norm(c));
+  if (!p) return { ok: false, msg: `Código não cadastrado: ${c}` };
+  if (etapa !== 'venda') return { ok: false, msg: 'Leia primeiro o QR do aluno (ou escolha 💵 Venda avulsa)' };
+  if (avulsa && !p.aceita_brl) return { ok: false, msg: `"${p.nome}" não é vendido em R$` };
+  const antes = carrinho.get(p.id) || 0;
+  if (!somar(p.id, 1)) return { ok: false, msg: '', falhou: true };   // somar() já avisou o motivo
+  return { ok: true, msg: `✅ ${p.nome} · ${fm(precoDe(p))} (×${antes + 1})` };
+}
+
+async function aoLer(texto){
+  if (leitorOcupado || !$('janela').classList.contains('hidden')) return;
+  const agora = Date.now();
+  if (texto === ultimaLeitura.c && agora - ultimaLeitura.t < 2000) { ultimaLeitura.t = agora; return; }   // mesmo código na frente da câmera
+  ultimaLeitura = { c: texto, t: agora };
+  leitorOcupado = true;
+  try { const r = await processarCodigo(texto); if (r.msg) { msgLeitor(r.msg, r.ok ? 'ok' : 'ruim'); bip(r.ok); } else if (r.falhou) bip(false); }
+  finally { leitorOcupado = false; }
+}
+
+function renderLeitor(){
+  if (!leitorAberto) return;
+  const n = nItens(), tc = totalCents();
+  let quem;
+  if (avulsa) quem = `<span>💵 <b>Venda avulsa</b> (R$)</span>`;
+  else if (alunoId && alunoAtual()) {
+    const a = alunoAtual(), r = restoCents();
+    quem = `<span>👤 <b>${esc(a.nome)}</b> · ${esc(nomeTurma(a.turma_id))}</span><span>Saldo: <b>${fm(r / 100)}</b></span>`;
+  } else quem = `<span>Leia o <b>QR do aluno</b> ou</span><button class="btn" id="leitor-avulsa" style="padding:8px 14px;">💵 Venda avulsa</button>`;
+  $('leitor-quem').innerHTML = quem;
+  $('leitor-lista').textContent = n ? `📋 Ver lista (${n}) · ${fm(tc / 100)}` : '📋 Ver lista';
+  $('leitor-finalizar').disabled = !( n > 0 && (restoCents() >= 0 || todosAceitamBRL()) );
+}
+$('leitor-quem').addEventListener('click', (e) => {
+  if (e.target.closest('#leitor-avulsa')) { limparBuscaProd(); avulsa = true; alunoId = null; turmaId = null; carrinho.clear(); limites.clear(); irPara('venda'); msgLeitor('💵 Venda avulsa: leia os produtos', 'ok'); }
+});
+
+function carregarLibLeitor(){
+  return new Promise((ok, falha) => {
+    if (window.Html5Qrcode) return ok();
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js';
+    sc.onload = () => ok(); sc.onerror = () => falha(new Error('lib'));
+    document.head.appendChild(sc);
+  });
+}
+async function abrirLeitor(){
+  if (leitorAberto) return;
+  leitorAberto = true; $('leitor').classList.remove('hidden'); document.body.style.overflow = 'hidden';
+  renderLeitor(); msgLeitor('Abrindo a câmera…');
+  try {
+    await carregarLibLeitor();
+    const F = Html5QrcodeSupportedFormats;
+    leitor = new Html5Qrcode('leitor-cam', { formatsToSupport: [F.QR_CODE, F.CODE_128, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_39], useBarCodeDetector: true, verbose: false });
+    await leitor.start({ facingMode: 'environment' },
+      { fps: 10, qrbox: (w, h) => ({ width: Math.floor(Math.min(w * 0.92, 420)), height: Math.floor(Math.min(h * 0.7, 240)) }) },
+      (txt) => aoLer(txt), () => {});
+    msgLeitor(alunoId || avulsa ? 'Aponte para o código do produto' : 'Aponte para o QR do aluno ou para o código do produto');
+  } catch (e) {
+    const negou = /permission|denied|notallowed/i.test(String(e && (e.message || e)));
+    msgLeitor(negou ? '📵 Permita o uso da câmera no navegador e abra de novo' : '📵 Não consegui abrir a câmera. Use um leitor USB ou o campo de busca.', 'ruim');
+    leitor = null;
+  }
+}
+async function fecharLeitor(){
+  leitorAberto = false; $('leitor').classList.add('hidden'); document.body.style.overflow = '';
+  const l = leitor; leitor = null;
+  if (l) { try { await l.stop(); } catch (_) {} try { l.clear(); } catch (_) {} }
+}
+$('btn-ler').addEventListener('click', abrirLeitor);
+$('leitor-fechar').addEventListener('click', fecharLeitor);
+$('leitor-lista').addEventListener('click', abrirLista);
+$('leitor-finalizar').addEventListener('click', abrirConfirmacao);
+
+// Leitor USB/Bluetooth ("teclado" que digita o código bem rápido e dá Enter), com nada em foco
+(() => {
+  let buf = '', ultimo = 0;
+  document.addEventListener('keydown', (e) => {
+    if (!$('janela').classList.contains('hidden')) return;
+    const t = e.target, emCampo = t && /^(input|textarea|select)$/i.test(t.tagName);
+    if (emCampo || e.ctrlKey || e.metaKey || e.altKey) return;
+    const agora = Date.now();
+    if (e.key === 'Enter') {
+      if (buf.length >= 3) { const c = buf; buf = ''; processarCodigo(c).then(r => { if (r.msg) { toast(r.msg, !r.ok); bip(r.ok); if (leitorAberto) msgLeitor(r.msg, r.ok ? 'ok' : 'ruim'); } }); }
+      buf = ''; return;
+    }
+    if (e.key.length !== 1) return;
+    if (agora - ultimo > 80) buf = '';          // digitação humana é lenta: recomeça
+    buf += e.key; ultimo = agora;
+  });
+})();
+// Código lido/digitado nos campos de busca (leitor USB com o campo em foco)
+$('busca-prod').addEventListener('keydown', async (e) => {
+  if (e.key !== 'Enter') return;
+  const c = e.target.value.trim(); if (!c) return;
+  const eh = produtos.some(p => p.codigo_barras && norm(p.codigo_barras) === norm(c));
+  if (!eh) return;
+  e.preventDefault(); const r = await processarCodigo(c); toast(r.msg, !r.ok); bip(r.ok);
+  e.target.value = ''; buscaProd = ''; renderProdutos();
+});
+
+// ---- lista de compras (ver / ajustar antes de fechar)
+function abrirLista(){
+  if (!(etapa === 'venda')) { toast('Comece uma venda (QR do aluno ou Venda avulsa).', true); return; }
+  const linhas = [...carrinho].map(([id, q]) => {
+    const p = produtos.find(x => x.id === id); if (!p) return '';
+    return `<div class="cli"><div class="cn">${esc(p.nome)}<div class="cs">${fm(precoDe(p))} cada · ${fm(cents(precoDe(p)) * q / 100)}</div></div>
+      <button class="qbtn" data-lmenos="${id}" aria-label="Tirar um">−</button><span class="qn">${q}</span><button class="qbtn" data-lmais="${id}" aria-label="Adicionar um">+</button></div>`;
+  }).join('');
+  const a = avulsa ? null : alunoAtual();
+  const resto = restoCents(), tc = totalCents(), n = nItens();
+  let rodape = '';
+  if (a && n) {
+    rodape = resto >= 0 ? `Saldo depois da compra: <b>${fm(resto / 100)}</b>` + (todosAceitamBRL() ? ` · ou pagar em ${fmtBRL(totalBRLCents() / 100)}` : '')
+      : (todosAceitamBRL() ? `Passa do saldo em ${fm(-resto / 100)}. Pague em R$: <b>${fmtBRL(totalBRLCents() / 100)}</b>` : `⚠️ Saldo insuficiente (faltam ${fm(-resto / 100)})`);
+  }
+  const pode = n > 0 && (resto >= 0 || todosAceitamBRL());
+  $('janela').className = '';
+  $('janela').innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">
+    <h3>📋 Lista de compras</h3>
+    <p>${avulsa ? '💵 Venda avulsa' : a ? `<b>${esc(a.nome)}</b> · ${esc(nomeTurma(a.turma_id))}` : ''}</p>
+    <div class="lista-venda">${linhas || '<div class="dica" style="text-align:center;">Nenhum item ainda.</div>'}</div>
+    <div class="linha-total"><span class="t">Total</span><span class="v">${fm(tc / 100)}</span></div>
+    <p style="color:var(--soft); font-size:15px;">${rodape}</p>
+    <div class="acoes">
+      <button class="confirmar" id="lista-fin" ${pode ? '' : 'disabled'}>✅ Finalizar venda</button>
+      <button class="btn voltar" id="lista-voltar">${leitorAberto ? '📷 Continuar lendo' : '➕ Continuar adicionando'}</button>
+    </div>
+  </div></div>`;
+  $('lista-voltar').addEventListener('click', fecharJanela);
+  $('lista-fin').addEventListener('click', abrirConfirmacao);
+  document.querySelectorAll('#janela [data-lmais]').forEach(b => b.addEventListener('click', () => { somar(b.dataset.lmais, 1); abrirLista(); }));
+  document.querySelectorAll('#janela [data-lmenos]').forEach(b => b.addEventListener('click', () => { somar(b.dataset.lmenos, -1); abrirLista(); }));
+}
+$('btn-lista').addEventListener('click', abrirLista);
+$('btn-lista-2').addEventListener('click', abrirLista);
 
 // ---------------------------------------------------------------- início
 supabase.auth.onAuthStateChange((evento) => { if (evento === 'SIGNED_OUT') location.reload(); });
